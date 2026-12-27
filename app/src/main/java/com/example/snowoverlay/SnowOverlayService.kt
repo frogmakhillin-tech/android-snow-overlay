@@ -114,7 +114,7 @@ class SnowOverlayService : Service() {
         }
 
         clearShelvesButton = Button(this).apply {
-            text = "🗑️ Прибрати квадратики"
+            text = "🗑️ Прибрати"
             textSize = 11f
             visibility = Button.GONE
             setBackgroundColor(Color.argb(190, 127, 29, 29))
@@ -124,9 +124,80 @@ class SnowOverlayService : Service() {
             }
         }
 
+        val autoShelvesButton = Button(this).apply {
+            text = "✨ Авто-сітка"
+            textSize = 11f
+            visibility = Button.GONE
+            setBackgroundColor(Color.argb(190, 30, 58, 138))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                snowView.autoPlaceShelves()
+            }
+        }
+
+        val shapeButton = Button(this).apply {
+            text = "🔷 Форма"
+            textSize = 11f
+            visibility = Button.GONE
+            setBackgroundColor(Color.argb(190, 15, 23, 42))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                snowView.cycleSelectedShelfShape()
+            }
+        }
+
+        val sizePlusButton = Button(this).apply {
+            text = "➕ Більше"
+            textSize = 11f
+            visibility = Button.GONE
+            setBackgroundColor(Color.argb(190, 15, 23, 42))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                snowView.resizeSelectedShelf(24f, 16f)
+            }
+        }
+
+        val sizeMinusButton = Button(this).apply {
+            text = "➖ Менше"
+            textSize = 11f
+            visibility = Button.GONE
+            setBackgroundColor(Color.argb(190, 15, 23, 42))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                snowView.resizeSelectedShelf(-24f, -16f)
+            }
+        }
+
+        val editButtons = listOf(autoShelvesButton, shapeButton, sizePlusButton, sizeMinusButton, clearShelvesButton)
+
+        modeButton.setOnClickListener {
+            modeIndex = (modeIndex + 1) % modes.size
+            val (mode, label) = modes[modeIndex]
+            modeButton.text = label
+            snowView.currentMode = mode
+            val editVis = if (mode == SnowOverlayView.Mode.EDIT_SHELVES) Button.VISIBLE else Button.GONE
+            editButtons.forEach { it.visibility = editVis }
+            updateTouchableState(mode != SnowOverlayView.Mode.PASS_THROUGH)
+        }
+
+        collapseButton.setOnClickListener {
+            isMenuCollapsed = !isMenuCollapsed
+            if (isMenuCollapsed) {
+                collapseButton.text = "❄️"
+                modeButton.visibility = Button.GONE
+                editButtons.forEach { it.visibility = Button.GONE }
+            } else {
+                collapseButton.text = "👁️ Сховати меню"
+                modeButton.visibility = Button.VISIBLE
+                val editVis =
+                    if (modes[modeIndex].first == SnowOverlayView.Mode.EDIT_SHELVES) Button.VISIBLE else Button.GONE
+                editButtons.forEach { it.visibility = editVis }
+            }
+        }
+
         controlPanel.addView(collapseButton)
         controlPanel.addView(modeButton)
-        controlPanel.addView(clearShelvesButton)
+        editButtons.forEach { controlPanel.addView(it) }
 
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -147,12 +218,16 @@ class SnowOverlayService : Service() {
     private fun updateShelfVisibilityByForegroundApp() {
         val usm = getSystemService(USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
         val now = System.currentTimeMillis()
-        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000, now)
-        if (stats.isNullOrEmpty()) {
-            snowView.showShelves = true
-            return
+        val events = usm.queryEvents(now - 10_000, now)
+        val event = android.app.usage.UsageEvents.Event()
+        var lastPkg: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED) {
+                lastPkg = event.packageName
+            }
         }
-        val topPkg = stats.maxByOrNull { it.lastTimeUsed }?.packageName ?: return
+        val topPkg = lastPkg ?: return
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val launcherPkg = packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName

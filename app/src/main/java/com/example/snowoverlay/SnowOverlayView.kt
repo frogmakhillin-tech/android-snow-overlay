@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -17,6 +18,7 @@ import kotlin.random.Random
 class SnowOverlayView(context: Context) : View(context) {
 
     enum class Mode { PASS_THROUGH, ERASE, EDIT_SHELVES }
+    enum class ShelfShape { ROUNDED_RECT, RECT, OVAL }
 
     private data class Flake(
         var x: Float,
@@ -30,18 +32,31 @@ class SnowOverlayView(context: Context) : View(context) {
     private class Shelf(
         var left: Float,
         var top: Float,
-        val width: Float,
-        val height: Float,
+        var width: Float,
+        var height: Float,
+        var shape: ShelfShape,
         val binSize: Float
     ) {
-        val bins = FloatArray(max(1, (width / binSize).toInt() + 1))
+        var bins = FloatArray(max(1, (width / binSize).toInt() + 1))
         val right: Float get() = left + width
         val bottom: Float get() = top + height
+
+        fun resize(newW: Float, newH: Float) {
+            width = newW.coerceIn(70f, 500f)
+            height = newH.coerceIn(50f, 400f)
+            val newCount = max(1, (width / binSize).toInt() + 1)
+            val newBins = FloatArray(newCount)
+            for (i in 0 until min(bins.size, newCount)) {
+                newBins[i] = bins[i]
+            }
+            bins = newBins
+        }
     }
 
     var currentMode: Mode = Mode.PASS_THROUGH
         set(value) {
             field = value
+            if (value != Mode.EDIT_SHELVES) selectedShelf = null
             invalidate()
         }
 
@@ -85,15 +100,22 @@ class SnowOverlayView(context: Context) : View(context) {
         strokeWidth = 3f
     }
 
+    private val selectedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(255, 56, 189, 248)
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+    }
+
     private val flakes = mutableListOf<Flake>()
     private val shelves = mutableListOf<Shelf>()
     private val binSize = 8f
     private var groundBins = FloatArray(0)
-    private val maxGroundSnow = 220f
-    private val maxShelfSnow = 48f
+    private val maxGroundSnow = 240f
+    private val maxShelfSnow = 54f
     private val pilePath = Path()
 
     private var draggedShelf: Shelf? = null
+    private var selectedShelf: Shelf? = null
     private var dragOffsetX = 0f
     private var dragOffsetY = 0f
 
@@ -129,27 +151,76 @@ class SnowOverlayView(context: Context) : View(context) {
 
     fun clearShelves() {
         shelves.clear()
+        selectedShelf = null
         invalidate()
     }
 
-    fun clearAllSnow() {
-        groundBins.fill(0f)
-        for (s in shelves) s.bins.fill(0f)
+    fun autoPlaceShelves() {
+        if (width == 0 || height == 0) return
+        shelves.clear()
+        val cols = 4
+        val rows = 4
+        val marginX = width * 0.08f
+        val marginTop = height * 0.14f
+        val usableW = width - marginX * 2f
+        val usableH = height * 0.56f
+        val cellW = usableW / cols
+        val cellH = usableH / rows
+        val shelfW = cellW * 0.72f
+        val shelfH = cellH * 0.55f
+
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val left = marginX + c * cellW + (cellW - shelfW) / 2f
+                val top = marginTop + r * cellH + (cellH - shelfH) / 2f
+                shelves.add(Shelf(left, top, shelfW, shelfH, ShelfShape.ROUNDED_RECT, binSize))
+            }
+        }
+        selectedShelf = shelves.firstOrNull()
         invalidate()
     }
 
-    private fun addSnowToBin(bins: FloatArray, idx: Int, amount: Float, maxVal: Float) {
-        bins[idx] = min(maxVal, bins[idx] + amount)
-        if (idx > 0 && bins[idx] - bins[idx - 1] > 4f) {
-            val diff = (bins[idx] - bins[idx - 1]) * 0.35f
+    fun resizeSelectedShelf(dw: Float, dh: Float) {
+        val target = selectedShelf ?: shelves.lastOrNull() ?: return
+        target.resize(target.width + dw, target.height + dh)
+        invalidate()
+    }
+
+    fun cycleSelectedShelfShape() {
+        val target = selectedShelf ?: shelves.lastOrNull() ?: return
+        val shapes = ShelfShape.entries
+        target.shape = shapes[(target.shape.ordinal + 1) % shapes.size]
+        invalidate()
+    }
+
+    private fun addSnowToBin(bins: FloatArray, idx: Int, amount: Float, maxVal: Float, isShelf: Boolean) {
+        // Плавне сповільнення росту біля ліміту (без різкого плоского зрізу)
+        val ratio = (bins[idx] / maxVal).coerceIn(0f, 1f)
+        val growth = amount * (1f - ratio * 0.85f)
+        bins[idx] = (bins[idx] + growth).coerceAtMost(maxVal)
+
+        // Осипання на сусідні стовпчики для округлої гірки
+        val maxSlope = if (isShelf) 2.8f else 3.5f
+        if (idx > 0 && bins[idx] - bins[idx - 1] > maxSlope) {
+            val diff = (bins[idx] - bins[idx - 1]) * 0.4f
             bins[idx] -= diff
             bins[idx - 1] = min(maxVal, bins[idx - 1] + diff)
         }
-        if (idx < bins.size - 1 && bins[idx] - bins[idx + 1] > 4f) {
-            val diff = (bins[idx] - bins[idx + 1]) * 0.35f
+        if (idx < bins.size - 1 && bins[idx] - bins[idx + 1] > maxSlope) {
+            val diff = (bins[idx] - bins[idx + 1]) * 0.4f
             bins[idx] -= diff
             bins[idx + 1] = min(maxVal, bins[idx + 1] + diff)
         }
+
+        // На краях поличок сніг плавно спадає, щоб не було різкого обриву
+        if (isShelf && bins.size >= 4) {
+            bins[0] = min(bins[0], bins[1] * 0.45f)
+            bins[bins.lastIndex] = min(bins[bins.lastIndex], bins[bins.lastIndex - 1] * 0.45f)
+        }
+    }
+
+    private fun isKeyboardVisible(): Boolean {
+        return rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -157,6 +228,7 @@ class SnowOverlayView(context: Context) : View(context) {
         if (width == 0 || height == 0) return
 
         syncFlakes()
+        val shelvesVisible = showShelves && !isKeyboardVisible()
 
         for (i in flakes.indices) {
             val f = flakes[i]
@@ -169,14 +241,13 @@ class SnowOverlayView(context: Context) : View(context) {
 
             var landed = false
 
-            // Перевірка поличок/квадратиків
-            if (showShelves) {
+            if (shelvesVisible) {
                 for (s in shelves) {
                     if (f.x >= s.left && f.x <= s.right) {
                         val idx = min(s.bins.size - 1, max(0, ((f.x - s.left) / binSize).toInt()))
                         val surfaceY = s.top - s.bins[idx]
                         if (f.y >= surfaceY && f.y <= s.top + 12f) {
-                            addSnowToBin(s.bins, idx, f.r * 1.15f, maxShelfSnow)
+                            addSnowToBin(s.bins, idx, f.r * 1.15f, maxShelfSnow, isShelf = true)
                             landed = true
                             break
                         }
@@ -184,12 +255,11 @@ class SnowOverlayView(context: Context) : View(context) {
                 }
             }
 
-            // Перевірка низу екрана
             if (!landed) {
                 val binIdx = min(groundBins.size - 1, max(0, (f.x / binSize).toInt()))
                 val groundY = height - groundBins[binIdx]
                 if (f.y >= groundY) {
-                    addSnowToBin(groundBins, binIdx, f.r * 1.25f, maxGroundSnow)
+                    addSnowToBin(groundBins, binIdx, f.r * 1.25f, maxGroundSnow, isShelf = false)
                     landed = true
                 }
             }
@@ -203,31 +273,53 @@ class SnowOverlayView(context: Context) : View(context) {
             canvas.drawCircle(f.x, f.y, f.r, flakePaint)
         }
 
-        // Малюємо полички (видимі рамки тільки в режимі редагування) та сніг на них
-        if (showShelves) {
+        if (shelvesVisible) {
             for (s in shelves) {
                 if (currentMode == Mode.EDIT_SHELVES) {
                     val rect = RectF(s.left, s.top, s.right, s.bottom)
-                    canvas.drawRoundRect(rect, 16f, 16f, shelfFillPaint)
-                    canvas.drawRoundRect(rect, 16f, 16f, shelfStrokePaint)
+                    val stroke = if (s === selectedShelf) selectedStrokePaint else shelfStrokePaint
+                    when (s.shape) {
+                        ShelfShape.ROUNDED_RECT -> {
+                            canvas.drawRoundRect(rect, 20f, 20f, shelfFillPaint)
+                            canvas.drawRoundRect(rect, 20f, 20f, stroke)
+                        }
+                        ShelfShape.RECT -> {
+                            canvas.drawRect(rect, shelfFillPaint)
+                            canvas.drawRect(rect, stroke)
+                        }
+                        ShelfShape.OVAL -> {
+                            canvas.drawOval(rect, shelfFillPaint)
+                            canvas.drawOval(rect, stroke)
+                        }
+                    }
                 }
-                drawPile(canvas, s.bins, s.left, s.top + 2f)
+                drawSmoothPile(canvas, s.bins, s.left, s.top + 3f)
             }
         }
 
-        // Малюємо сніговий замет внизу екрана
-        drawPile(canvas, groundBins, 0f, height.toFloat())
+        drawSmoothPile(canvas, groundBins, 0f, height.toFloat())
 
         postInvalidateOnAnimation()
     }
 
-    private fun drawPile(canvas: Canvas, bins: FloatArray, startX: Float, baseY: Float) {
-        if (bins.isEmpty()) return
+    private fun drawSmoothPile(canvas: Canvas, bins: FloatArray, startX: Float, baseY: Float) {
+        if (bins.size < 2) return
         pilePath.reset()
         pilePath.moveTo(startX, baseY)
-        for (i in bins.indices) {
-            pilePath.lineTo(startX + i * binSize, baseY - bins[i])
+        var prevX = startX
+        var prevY = baseY - bins[0]
+        pilePath.lineTo(prevX, prevY)
+
+        for (i in 1 until bins.size) {
+            val curX = startX + i * binSize
+            val curY = baseY - bins[i]
+            val midX = (prevX + curX) * 0.5f
+            val midY = (prevY + curY) * 0.5f
+            pilePath.quadTo(prevX, prevY, midX, midY)
+            prevX = curX
+            prevY = curY
         }
+        pilePath.lineTo(prevX, prevY)
         pilePath.lineTo(startX + (bins.size - 1) * binSize, baseY)
         pilePath.close()
         canvas.drawPath(pilePath, pilePaint)
@@ -248,6 +340,7 @@ class SnowOverlayView(context: Context) : View(context) {
                             event.x in it.left..it.right && event.y in it.top..it.bottom
                         }
                         if (hit != null) {
+                            selectedShelf = hit
                             draggedShelf = hit
                             dragOffsetX = event.x - hit.left
                             dragOffsetY = event.y - hit.top
@@ -259,9 +352,11 @@ class SnowOverlayView(context: Context) : View(context) {
                                 top = (event.y - h / 2f).coerceIn(0f, max(0f, height - h)),
                                 width = w,
                                 height = h,
+                                shape = ShelfShape.ROUNDED_RECT,
                                 binSize = binSize
                             )
                             shelves.add(newShelf)
+                            selectedShelf = newShelf
                             draggedShelf = newShelf
                             dragOffsetX = w / 2f
                             dragOffsetY = h / 2f
@@ -287,22 +382,22 @@ class SnowOverlayView(context: Context) : View(context) {
     }
 
     private fun eraseSnowAt(x: Float, y: Float, radius: Float) {
-        // Очищення на поличках
-        for (s in shelves) {
-            if (x + radius < s.left || x - radius > s.right) continue
-            if (y + radius < s.top - maxShelfSnow || y - radius > s.top + 30f) continue
-            for (i in s.bins.indices) {
-                val bx = s.left + i * binSize
-                val by = s.top - s.bins[i] * 0.5f
-                val dist = hypot(bx - x, by - y)
-                if (dist < radius && s.bins[i] > 0f) {
-                    val factor = 1f - dist / radius
-                    s.bins[i] = max(0f, s.bins[i] - factor * 30f)
+        if (showShelves && !isKeyboardVisible()) {
+            for (s in shelves) {
+                if (x + radius < s.left || x - radius > s.right) continue
+                if (y + radius < s.top - maxShelfSnow || y - radius > s.top + 30f) continue
+                for (i in s.bins.indices) {
+                    val bx = s.left + i * binSize
+                    val by = s.top - s.bins[i] * 0.5f
+                    val dist = hypot(bx - x, by - y)
+                    if (dist < radius && s.bins[i] > 0f) {
+                        val factor = 1f - dist / radius
+                        s.bins[i] = max(0f, s.bins[i] - factor * 30f)
+                    }
                 }
             }
         }
 
-        // Очищення внизу екрана
         if (y + radius >= height - maxGroundSnow) {
             val start = max(0, ((x - radius) / binSize).toInt())
             val end = min(groundBins.size - 1, ((x + radius) / binSize).toInt())
