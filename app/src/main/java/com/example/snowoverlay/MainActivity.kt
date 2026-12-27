@@ -96,8 +96,16 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        val usageBtn = Button(this).apply {
+            text = "Дозвіл ховати квадратики в програмах"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+        }
+
         layout.addView(statusText)
         layout.addView(permissionBtn)
+        layout.addView(usageBtn)
         layout.addView(startBtn)
         layout.addView(stopBtn)
         layout.addView(densityLabel)

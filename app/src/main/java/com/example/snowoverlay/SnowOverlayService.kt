@@ -4,10 +4,14 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.app.usage.UsageStatsManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
@@ -24,16 +28,26 @@ class SnowOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var snowView: SnowOverlayView
     private lateinit var controlPanel: LinearLayout
+    private lateinit var collapseButton: Button
     private lateinit var modeButton: Button
     private lateinit var clearShelvesButton: Button
     private lateinit var snowParams: WindowManager.LayoutParams
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var isMenuCollapsed = false
     private var modeIndex = 0
     private val modes = listOf(
         SnowOverlayView.Mode.PASS_THROUGH to "❄️ Звичайний",
         SnowOverlayView.Mode.ERASE to "🧹 Стирати",
         SnowOverlayView.Mode.EDIT_SHELVES to "⬜ Квадратики"
     )
+
+    private val appCheckRunnable = object : Runnable {
+        override fun run() {
+            updateShelfVisibilityByForegroundApp()
+            handler.postDelayed(this, 500L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -56,6 +70,31 @@ class SnowOverlayService : Service() {
 
         controlPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+
+        collapseButton = Button(this).apply {
+            text = "👁️ Сховати меню"
+            textSize = 11f
+            setBackgroundColor(Color.argb(170, 15, 23, 42))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                isMenuCollapsed = !isMenuCollapsed
+                if (isMenuCollapsed) {
+                    text = "❄️"
+                    modeButton.visibility = Button.GONE
+                    clearShelvesButton.visibility = Button.GONE
+                } else {
+                    text = "👁️ Сховати меню"
+                    modeButton.visibility = Button.VISIBLE
+                    clearShelvesButton.visibility =
+                        if (modes[modeIndex].first == SnowOverlayView.Mode.EDIT_SHELVES) {
+                            Button.VISIBLE
+                        } else {
+                            Button.GONE
+                        }
+                }
+            }
         }
 
         modeButton = Button(this).apply {
@@ -85,6 +124,7 @@ class SnowOverlayService : Service() {
             }
         }
 
+        controlPanel.addView(collapseButton)
         controlPanel.addView(modeButton)
         controlPanel.addView(clearShelvesButton)
 
@@ -101,6 +141,22 @@ class SnowOverlayService : Service() {
         }
 
         windowManager.addView(controlPanel, panelParams)
+        handler.post(appCheckRunnable)
+    }
+
+    private fun updateShelfVisibilityByForegroundApp() {
+        val usm = getSystemService(USAGE_STATS_SERVICE) as? UsageStatsManager ?: return
+        val now = System.currentTimeMillis()
+        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000, now)
+        if (stats.isNullOrEmpty()) {
+            snowView.showShelves = true
+            return
+        }
+        val topPkg = stats.maxByOrNull { it.lastTimeUsed }?.packageName ?: return
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val launcherPkg = packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+        snowView.showShelves = (launcherPkg == null || topPkg == launcherPkg || topPkg == packageName)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,6 +195,7 @@ class SnowOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        handler.removeCallbacks(appCheckRunnable)
         if (::snowView.isInitialized) windowManager.removeView(snowView)
         if (::controlPanel.isInitialized) windowManager.removeView(controlPanel)
     }

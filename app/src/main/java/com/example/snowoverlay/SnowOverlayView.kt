@@ -45,6 +45,14 @@ class SnowOverlayView(context: Context) : View(context) {
             invalidate()
         }
 
+    var showShelves: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     var flakeCount: Int = 180
         set(value) {
             field = value.coerceIn(30, 450)
@@ -162,14 +170,16 @@ class SnowOverlayView(context: Context) : View(context) {
             var landed = false
 
             // Перевірка поличок/квадратиків
-            for (s in shelves) {
-                if (f.x >= s.left && f.x <= s.right) {
-                    val idx = min(s.bins.size - 1, max(0, ((f.x - s.left) / binSize).toInt()))
-                    val surfaceY = s.top - s.bins[idx]
-                    if (f.y >= surfaceY && f.y <= s.top + 12f) {
-                        addSnowToBin(s.bins, idx, f.r * 1.15f, maxShelfSnow)
-                        landed = true
-                        break
+            if (showShelves) {
+                for (s in shelves) {
+                    if (f.x >= s.left && f.x <= s.right) {
+                        val idx = min(s.bins.size - 1, max(0, ((f.x - s.left) / binSize).toInt()))
+                        val surfaceY = s.top - s.bins[idx]
+                        if (f.y >= surfaceY && f.y <= s.top + 12f) {
+                            addSnowToBin(s.bins, idx, f.r * 1.15f, maxShelfSnow)
+                            landed = true
+                            break
+                        }
                     }
                 }
             }
@@ -194,13 +204,15 @@ class SnowOverlayView(context: Context) : View(context) {
         }
 
         // Малюємо полички (видимі рамки тільки в режимі редагування) та сніг на них
-        for (s in shelves) {
-            if (currentMode == Mode.EDIT_SHELVES) {
-                val rect = RectF(s.left, s.top, s.right, s.bottom)
-                canvas.drawRoundRect(rect, 16f, 16f, shelfFillPaint)
-                canvas.drawRoundRect(rect, 16f, 16f, shelfStrokePaint)
+        if (showShelves) {
+            for (s in shelves) {
+                if (currentMode == Mode.EDIT_SHELVES) {
+                    val rect = RectF(s.left, s.top, s.right, s.bottom)
+                    canvas.drawRoundRect(rect, 16f, 16f, shelfFillPaint)
+                    canvas.drawRoundRect(rect, 16f, 16f, shelfStrokePaint)
+                }
+                drawPile(canvas, s.bins, s.left, s.top + 2f)
             }
-            drawPile(canvas, s.bins, s.left, s.top + 2f)
         }
 
         // Малюємо сніговий замет внизу екрана
